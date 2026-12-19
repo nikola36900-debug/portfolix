@@ -5,6 +5,12 @@
 (function () {
   'use strict';
 
+  /* ----------------------------------------------------------
+     SUPABASE CONFIG (PUBLIC PUBLISHABLE KEY ONLY — NEVER secret/service_role!)
+     ---------------------------------------------------------- */
+  const YOUR_SUPABASE_URL = 'https://gmewdwmejwenppweiyar.supabase.co';
+  const YOUR_SUPABASE_ANON_KEY = 'sb_publishable_IQfcY20sQ_MchnVQmVS8LA_hWtzcvTw';
+
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   /* ----------------------------------------------------------
@@ -728,4 +734,232 @@
       closeLightbox();
     }
   });
+
+  /* ----------------------------------------------------------
+     8. INQUIRY MODAL + SUPABASE SUBMISSION
+     ---------------------------------------------------------- */
+  const openInquiryBtn = document.getElementById('open-inquiry');
+  const inquiryModal = document.getElementById('inquiry-modal');
+  const inquiryCloseBtn = document.getElementById('inquiry-close');
+  const inquiryCancelBtn = document.getElementById('inquiry-cancel');
+  const inquiryForm = document.getElementById('inquiry-form');
+  const inquirySubmitBtn = document.getElementById('inquiry-submit');
+  const inquiryStatus = document.getElementById('inquiry-status');
+
+  const INQUIRY_COOLDOWN_MS = 15000;
+  let inquirySubmitting = false;
+  let inquiryCooldownUntil = 0;
+  let inquiryCooldownTimer = null;
+  let supabaseClient = null;
+
+  function getSupabaseClient() {
+    if (supabaseClient) return supabaseClient;
+    if (
+      !YOUR_SUPABASE_URL ||
+      !YOUR_SUPABASE_ANON_KEY ||
+      YOUR_SUPABASE_URL.includes('YOUR_SUPABASE_URL') ||
+      YOUR_SUPABASE_ANON_KEY.includes('YOUR_SUPABASE_ANON_KEY')
+    ) {
+      return { error: 'Supabase is not configured yet. Add YOUR_SUPABASE_URL and YOUR_SUPABASE_ANON_KEY in script.js.' };
+    }
+    if (!window.supabase || typeof window.supabase.createClient !== 'function') {
+      return { error: 'Could not load Supabase client from CDN. Check your connection and try again.' };
+    }
+    supabaseClient = window.supabase.createClient(YOUR_SUPABASE_URL, YOUR_SUPABASE_ANON_KEY);
+    return supabaseClient;
+  }
+
+  function setInquiryStatus(message, type) {
+    if (!inquiryStatus) return;
+    inquiryStatus.textContent = message;
+    inquiryStatus.classList.remove('is-success', 'is-error');
+    if (type) inquiryStatus.classList.add(type === 'success' ? 'is-success' : 'is-error');
+    inquiryStatus.hidden = !message;
+  }
+
+  function setFieldError(name, message) {
+    const input = inquiryForm ? inquiryForm.querySelector(`[name="${name}"]`) : null;
+    const err = document.getElementById(`err-${name}`);
+    if (input) input.classList.toggle('is-invalid', Boolean(message));
+    if (err) err.textContent = message || '';
+  }
+
+  function clearInquiryErrors() {
+    ['name', 'contact', 'email', 'description', 'collaboration'].forEach((n) => setFieldError(n, ''));
+  }
+
+  function openInquiryModal() {
+    if (!inquiryModal) return;
+    inquiryModal.hidden = false;
+    document.body.style.overflow = 'hidden';
+    const firstInput = inquiryForm ? inquiryForm.querySelector('[name="name"]') : null;
+    if (firstInput) setTimeout(() => firstInput.focus(), 40);
+  }
+
+  function closeInquiryModal() {
+    if (!inquiryModal) return;
+    inquiryModal.hidden = true;
+    if (!lightbox || lightbox.hidden) document.body.style.overflow = '';
+  }
+
+  function updateCooldownButton() {
+    if (!inquirySubmitBtn || inquirySubmitting) return;
+    const remaining = Math.ceil((inquiryCooldownUntil - Date.now()) / 1000);
+    if (remaining > 0) {
+      inquirySubmitBtn.disabled = true;
+      inquirySubmitBtn.textContent = `Wait ${remaining}s…`;
+    } else {
+      if (inquiryCooldownTimer) {
+        clearInterval(inquiryCooldownTimer);
+        inquiryCooldownTimer = null;
+      }
+      inquirySubmitBtn.disabled = false;
+      inquirySubmitBtn.innerHTML = 'Send inquiry <span aria-hidden="true">→</span>';
+    }
+  }
+
+  function startInquiryCooldown() {
+    inquiryCooldownUntil = Date.now() + INQUIRY_COOLDOWN_MS;
+    updateCooldownButton();
+    if (inquiryCooldownTimer) clearInterval(inquiryCooldownTimer);
+    inquiryCooldownTimer = setInterval(updateCooldownButton, 500);
+  }
+
+  if (openInquiryBtn) openInquiryBtn.addEventListener('click', openInquiryModal);
+  if (inquiryCloseBtn) inquiryCloseBtn.addEventListener('click', closeInquiryModal);
+  if (inquiryCancelBtn) inquiryCancelBtn.addEventListener('click', closeInquiryModal);
+  if (inquiryModal) {
+    inquiryModal.addEventListener('click', (e) => {
+      if (e.target === inquiryModal) closeInquiryModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && inquiryModal && !inquiryModal.hidden) {
+      closeInquiryModal();
+    }
+  });
+
+  if (inquiryForm) {
+    // Clear field error on edit
+    ['name', 'contact', 'email', 'description', 'collaboration'].forEach((fieldName) => {
+      const el = inquiryForm.querySelector(`[name="${fieldName}"]`);
+      if (el) {
+        el.addEventListener('input', () => setFieldError(fieldName, ''));
+      }
+    });
+
+    inquiryForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (inquirySubmitting) return;
+
+      const remaining = Math.ceil((inquiryCooldownUntil - Date.now()) / 1000);
+      if (remaining > 0) {
+        setInquiryStatus(`Please wait ${remaining}s before sending another inquiry.`, 'error');
+        return;
+      }
+
+      clearInquiryErrors();
+      setInquiryStatus('', '');
+
+      const formData = new FormData(inquiryForm);
+      const honeypot = String(formData.get('website') || '').trim();
+      if (honeypot) {
+        // Silently block bots without hitting Supabase
+        inquiryForm.reset();
+        setInquiryStatus('Thanks! Your inquiry has been received.', 'success');
+        startInquiryCooldown();
+        return;
+      }
+
+      const name = String(formData.get('name') || '').trim();
+      const contact = String(formData.get('contact') || '').trim();
+      const email = String(formData.get('email') || '').trim();
+      const description = String(formData.get('description') || '').trim();
+      const collaboration = String(formData.get('collaboration') || '').trim();
+
+      let valid = true;
+      if (!name) {
+        setFieldError('name', 'Please enter your name.');
+        valid = false;
+      } else if (name.length > 100) {
+        setFieldError('name', 'Name must be 100 characters or less.');
+        valid = false;
+      }
+
+      if (!contact) {
+        setFieldError('contact', 'Please enter a phone number or handle.');
+        valid = false;
+      } else if (contact.length > 100) {
+        setFieldError('contact', 'Contact must be 100 characters or less.');
+        valid = false;
+      }
+
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!email) {
+        setFieldError('email', 'Please enter your email address.');
+        valid = false;
+      } else if (email.length > 100) {
+        setFieldError('email', 'Email must be 100 characters or less.');
+        valid = false;
+      } else if (!emailRegex.test(email)) {
+        setFieldError('email', 'Please enter a valid email address.');
+        valid = false;
+      }
+
+      if (!description) {
+        setFieldError('description', 'Please describe what your inquiry is about.');
+        valid = false;
+      } else if (description.length > 2000) {
+        setFieldError('description', 'Description must be 2000 characters or less.');
+        valid = false;
+      }
+
+      if (collaboration.length > 2000) {
+        setFieldError('collaboration', 'Collaboration note must be 2000 characters or less.');
+        valid = false;
+      }
+
+      if (!valid) {
+        setInquiryStatus('Please fix the highlighted fields above.', 'error');
+        return;
+      }
+
+      const client = getSupabaseClient();
+      if (client.error) {
+        setInquiryStatus(client.error, 'error');
+        return;
+      }
+
+      inquirySubmitting = true;
+      inquirySubmitBtn.disabled = true;
+      inquirySubmitBtn.innerHTML = '<span class="inquiry-spinner" aria-hidden="true"></span> Sending…';
+
+      try {
+        const { error } = await client.from('inquiries').insert([
+          {
+            name,
+            contact,
+            email,
+            description,
+            collaboration: collaboration || null
+          }
+        ]);
+
+        if (error) {
+          throw error;
+        }
+
+        inquiryForm.reset();
+        setInquiryStatus('Inquiry sent successfully. Thanks for reaching out — I will get back to you soon.', 'success');
+        inquirySubmitting = false;
+        startInquiryCooldown();
+      } catch (err) {
+        const msg = err && err.message ? err.message : 'Something went wrong while sending your inquiry.';
+        setInquiryStatus(`Could not send inquiry: ${msg}`, 'error');
+        inquirySubmitting = false;
+        inquirySubmitBtn.disabled = false;
+        inquirySubmitBtn.innerHTML = 'Send inquiry <span aria-hidden="true">→</span>';
+      }
+    });
+  }
 })();
