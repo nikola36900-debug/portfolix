@@ -2,10 +2,3 @@
 Thumbs.db
 desktop.ini
 *.log
-
-# Security — never commit secrets or local env files
-.env
-.env.*
-*.pem
-*.key
-secrets.*
